@@ -1,0 +1,85 @@
+version: '3.8'
+
+services:
+  # BanyanDB - SkyWalking's recommended storage
+  banyandb:
+    image: apache/skywalking-banyandb:0.7.0
+    container_name: banyandb
+    ports:
+      - "17912:17912"
+      - "17913:17913"
+    command: standalone
+    networks:
+      - skywalking-net
+    healthcheck:
+      test: ["CMD", "sh", "-c", "nc -z localhost 17912"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # SkyWalking OAP Server with OTEL receivers enabled
+  skywalking-oap:
+    image: apache/skywalking-oap-server:10.0.1
+    container_name: skywalking-oap
+    depends_on:
+      banyandb:
+        condition: service_healthy
+    ports:
+      - "11800:11800"   # gRPC port (for agents and OTLP)
+      - "12800:12800"   # HTTP/REST port
+    environment:
+      SW_STORAGE: banyandb
+      SW_STORAGE_BANYANDB_TARGETS: banyandb:17912
+      SW_OTEL_RECEIVER: default
+      SW_OTEL_RECEIVER_ENABLED_HANDLERS: "otlp-metrics,otlp-logs,otlp-traces"
+      SW_CORE_GRPC_HOST: 0.0.0.0
+      SW_CORE_GRPC_PORT: 11800
+      SW_CORE_REST_HOST: 0.0.0.0
+      SW_CORE_REST_PORT: 12800
+      SW_TELEMETRY: prometheus
+      SW_LOGGING_LEVEL: INFO
+    networks:
+      - skywalking-net
+    healthcheck:
+      test: ["CMD", "sh", "-c", "curl -sf http://localhost:12800/internal/l7check || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+
+  # SkyWalking UI
+  skywalking-ui:
+    image: apache/skywalking-ui:10.0.1
+    container_name: skywalking-ui
+    depends_on:
+      skywalking-oap:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      SW_OAP_ADDRESS: http://skywalking-oap:12800
+      SW_ZIPKIN_ADDRESS: http://skywalking-oap:9412
+    networks:
+      - skywalking-net
+
+  # Go OTEL Demo Application
+  otel-go-demo:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: otel-go-demo
+    depends_on:
+      skywalking-oap:
+        condition: service_healthy
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: skywalking-oap:11800
+      OTEL_SERVICE_NAME: go-otel-demo
+      OTEL_SERVICE_INSTANCE: go-instance-1
+      SEND_INTERVAL_SECONDS: 60
+    networks:
+      - skywalking-net
+    restart: unless-stopped
+
+networks:
+  skywalking-net:
+    driver: bridge
